@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f5f7">
+  <title>未尽 · 数学分析练习室</title>
+  <link rel="stylesheet" href="vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="styles.css?v=1.4.0">
+  <script src="vendor/katex/katex.min.js" defer></script>
+  <script src="exam-bank.js" defer></script>
+  <script src="extra-bank.js" defer></script>
+  <script src="polish-data.js" defer></script>
+  <script src="data.js" defer></script>
+  <script src="workbook-data.js?v=1.4.0" defer></script>
+  <script src="workbook.js?v=1.4.0" defer></script>
+  <script src="pad-ink.js?v=1.4.0" defer></script>
+  <script src="app.js?v=1.4.0" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <main id="main" tabindex="-1">
+    <div id="bank-view">
+      <header class="site-header">
+        <div class="header-inner">
+          <a class="wordmark" href="#bank"><span class="wordmark-dot" aria-hidden="true"></span>未尽</a>
+          <nav class="header-nav" aria-label="快速跳转">
+            <a href="#mock-section" id="nav-mock">真题模考</a>
+            <a href="#homework" id="nav-workbook">作业练习</a>
+            <a href="#catalog-title" id="nav-chapters">章节练习</a>
+            <a href="#all-questions-title" id="nav-search">查找题目</a>
+          </nav>
+          <div class="header-meta">
+            <p class="progress" id="progress-count"></p>
+            <button type="button" class="header-action" id="open-backup">进度管理</button>
+          </div>
+        </div>
+      </header>
+
+      <section class="intro" aria-labelledby="bank-title">
+        <div class="intro-inner">
+          <h1 id="bank-title" tabindex="-1">数学分析练习室</h1>
+          <div class="intro-actions">
+            <a href="#limits/129" class="button button-primary" id="start-practice">开始练习</a>
+            <a href="#homework" class="button button-outline" id="start-workbook">作业练习</a>
+            <button type="button" class="button button-dark" id="start-smart-mock">仿真组卷模考（15题）</button>
+            <a href="#bank" class="button button-outline button-warn" id="jump-wrong" hidden>重做错题</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="catalog" id="homework" aria-labelledby="workbook-title">
+        <div class="catalog-inner">
+          <div class="section-heading">
+            <h2 id="workbook-title" tabindex="-1">作业练习</h2>
+            <p class="section-stat" id="workbook-count"></p>
+          </div>
+          <div id="workbook-chapters"></div>
+          <p id="workbook-catalog-status" class="upload-status" role="status"></p>
+        </div>
+      </section>
+
+      <section class="catalog mock-catalog" id="mock-section" aria-labelledby="mock-title">
+        <div class="catalog-inner">
+          <div class="section-heading">
+            <h2 id="mock-title">21 套历年真题模考</h2>
+            <div class="mock-head-actions">
+              <span class="section-stat" id="mock-stat"></span>
+              <button type="button" class="button button-outline button-compact" id="toggle-all-papers">展开全部 21 套</button>
+            </div>
+          </div>
+          <div id="paper-grid" class="paper-grid"></div>
+        </div>
+      </section>
+
+      <section class="catalog" aria-labelledby="catalog-title">
+        <div class="catalog-inner">
+          <div class="section-heading">
+            <h2 id="catalog-title">按章节练习</h2>
+            <p class="section-stat" id="overall-stat"></p>
+          </div>
+          <nav id="chapters" class="chapter-grid" aria-label="章节"></nav>
+          <a class="spot-entry" href="#spot/spot-1">
+            <div class="spot-copy">
+              <span class="spot-tag">高频易错</span>
+              <h2>找错练习</h2>
+              <p>读一段解法，找出第一处有问题的推导。</p>
+            </div>
+            <div class="spot-meta">
+              <span id="spot-count"></span>
+              <span class="chapter-done" id="spot-done"></span>
+            </div>
+          </a>
+          <section class="study-tools" aria-label="专项复习">
+            <details class="study-disclosure" id="review-topics">
+              <summary>按知识点重做错题</summary>
+              <div id="review-groups"></div>
+            </details>
+            <details class="study-disclosure">
+              <summary>带评分点的练习</summary>
+              <ul id="rubric-questions" class="study-links"></ul>
+            </details>
+            <details class="study-disclosure">
+              <summary>模考记录</summary>
+              <div id="mock-history"></div>
+            </details>
+          </section>
+        </div>
+      </section>
+
+      <section class="catalog question-catalog" aria-labelledby="all-questions-title">
+        <div class="catalog-inner">
+          <h2 id="all-questions-title">查找题目</h2>
+          <div class="question-filters">
+            <label>章节<select id="filter-chapter"><option value="">全部章节</option></select></label>
+            <label>知识点<select id="filter-topic"><option value="">全部知识点</option></select></label>
+            <label>状态<select id="filter-status"><option value="">全部状态</option><option value="unsolved">未做对</option><option value="wrong">待重做</option><option value="solved">已做对</option><option value="starred">已收藏</option></select></label>
+            <label>参考难度<select id="filter-difficulty"><option value="">全部难度</option><option value="基础">基础</option><option value="进阶">进阶</option><option value="压轴">压轴</option></select></label>
+            <label>关键词<input id="filter-query" type="search" placeholder="题号、知识点或出处"></label>
+          </div>
+          <p class="filter-summary" id="filter-summary" aria-live="polite"></p>
+          <ul class="question-results" id="question-results"></ul>
+          <div class="results-actions">
+            <button class="button button-outline" type="button" id="more-results" hidden>显示更多题目</button>
+            <button class="button button-outline" type="button" id="collapse-results" hidden>收起题目</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div id="focus-view" hidden>
+      <header class="site-header focus-header">
+        <div class="header-inner">
+          <a class="back-link" href="#bank">← 返回题库</a>
+          <span id="focus-chapter"></span>
+          <div class="focus-tools">
+            <button type="button" class="star-button" id="toggle-flag" hidden title="标记本题存疑">⚑ 存疑</button>
+            <button type="button" class="star-button" id="open-floating-pad" title="打开可拖动草稿板">✎ 草稿板</button>
+            <button type="button" class="star-button" id="toggle-star" aria-pressed="false" title="收藏本题">☆ 收藏</button>
+            <span id="focus-position"></span>
+          </div>
+        </div>
+      </header>
+
+      <div id="quiz-bar" class="quiz-bar" hidden>
+        <div class="quiz-bar-inner">
+          <div class="quiz-bar-left">
+            <span id="quiz-mode-badge" class="quiz-mode-badge">模考</span>
+            <div id="quiz-pills" class="quiz-pills" role="navigation" aria-label="答题卡题号"></div>
+          </div>
+          <div class="quiz-controls">
+            <button type="button" id="quiz-timer" class="quiz-timer" title="点击切换倒计时/正向计时">00:00</button>
+            <button type="button" class="button button-primary button-compact" id="finish-quiz">交卷阅卷</button>
+          </div>
+        </div>
+        <p id="quiz-submit-status" class="quiz-submit-status" role="status" hidden></p>
+      </div>
+      <p id="mock-storage-status" class="reading-column" role="status" hidden>浏览器存储空间不足，这次模考当前只保存在本页。可返回题库导出进度。</p>
+
+      <div class="reading-column">
+        <section id="workbook-session" class="workbook-session" aria-label="本组作业" hidden>
+          <div class="section-heading">
+            <p id="workbook-session-progress" class="section-stat"></p>
+            <button type="button" class="button button-outline button-compact" id="export-workbook-group">导出本组 PDF</button>
+          </div>
+          <nav id="workbook-question-list" class="quiz-pills" aria-label="本组题号"></nav>
+          <p id="workbook-session-status" class="upload-status" role="status"></p>
+        </section>
+        <section id="quiz-summary" class="quiz-summary" hidden aria-live="polite"></section>
+        <section id="review-summary" class="quiz-summary" hidden aria-live="polite"></section>
+        <article id="problem-panel" class="problem-card" aria-labelledby="problem-title">
+          <div id="problem-stem-wrap"></div>
+
+          <div class="submit-mode-bar" aria-label="作答方式">
+            <button type="button" class="mode-tab" id="tab-text" aria-controls="pane-text" aria-pressed="true">文字作答</button>
+            <button type="button" class="mode-tab" id="tab-draw" aria-controls="pane-draw" aria-pressed="false">手写作答</button>
+            <button type="button" class="mode-tab" id="tab-photo" aria-controls="pane-photo" aria-pressed="false">上传手稿</button>
+          </div>
+          <div class="answer-workspace">
+          <section id="pane-text" class="submit-pane" aria-labelledby="tab-text">
+            <div id="problem-form-wrap"></div>
+          </section>
+
+          <section id="pane-draw" class="submit-pane" aria-labelledby="pad-title" hidden>
+            <div id="scratchpad-shell" class="scratchpad-shell">
+              <div class="scratchpad-dragbar" id="pad-dragbar">
+                <h2 id="pad-title">手写作答</h2>
+                <div class="scratchpad-win-actions">
+                  <button type="button" class="chip-button" id="pad-float" title="切换悬浮可拖动窗口">悬浮</button>
+                  <button type="button" class="chip-button" id="pad-fullscreen" title="展开手写作答">全屏</button>
+                </div>
+              </div>
+              <details id="pad-question" class="pad-question" open>
+                <summary>本题题目</summary>
+                <div id="pad-question-content"></div>
+              </details>
+              <div class="scratchpad-toolbar">
+                <div class="pad-group">
+                  <button type="button" class="chip-button active" id="pad-pen" aria-pressed="true">画笔</button>
+                  <button type="button" class="chip-button" id="pad-lasso" aria-pressed="false">套索</button>
+                  <button type="button" class="chip-button" id="pad-pan" aria-pressed="false" title="拖动画布视口（也可在画布聚焦时按住空格）">平移</button>
+                  <button type="button" class="chip-button" id="pad-eraser" aria-pressed="false">橡皮</button>
+                  <select id="pad-eraser-kind" class="pad-select" aria-label="橡皮擦类型">
+                    <option value="eraser">局部擦除</option>
+                    <option value="stroke">整笔擦除</option>
+                  </select>
+                  <button type="button" class="chip-button" id="pad-undo">撤销</button>
+                </div>
+                <details class="pad-settings">
+                  <summary>笔尖与视图</summary>
+                  <div class="pad-group">
+                  <button type="button" class="chip-button" id="pad-pen-only" aria-pressed="false" aria-describedby="pad-mode-note">仅手写笔</button>
+                  <button type="button" class="color-dot active" data-color="#1d2939" style="background:#1d2939" title="墨黑" aria-label="墨黑"></button>
+                  <button type="button" class="color-dot" data-color="#0066cc" style="background:#0066cc" title="钴蓝" aria-label="钴蓝"></button>
+                  <button type="button" class="color-dot" data-color="#c92a2a" style="background:#c92a2a" title="批注红" aria-label="批注红"></button>
+                  <select id="pad-size" class="pad-select" aria-label="笔触粗细">
+                    <option value="2" selected>细</option>
+                    <option value="3.5">中</option>
+                    <option value="6">粗</option>
+                  </select>
+                  <button type="button" class="chip-button" id="pad-zoom-out" title="缩小">−</button>
+                  <span class="pad-zoom-label" id="pad-zoom-label">100%</span>
+                  <button type="button" class="chip-button" id="pad-zoom-in" title="放大">+</button>
+                  <button type="button" class="chip-button" id="pad-center" title="复位视图">复位</button>
+                  <button type="button" class="chip-button" id="pad-preview">预览手稿</button>
+                  <button type="button" class="chip-button" id="pad-clear">清空</button>
+                  </div>
+                </details>
+              </div>
+              <div id="pad-viewport" class="pad-viewport" tabindex="0" aria-label="手写画布，按住空格可平移">
+                <div id="pad-paper" class="scratchpad-paper">
+                  <canvas id="scratchpad-canvas" class="scratchpad-canvas" width="2200" height="1400" aria-label="手写草稿区域"></canvas>
+                  <svg class="pad-overlay" viewBox="0 0 2200 1400" aria-hidden="true">
+                    <polyline id="pad-lasso-outline"></polyline>
+                    <rect id="pad-selection-outline" x="0" y="0" width="0" height="0" hidden></rect>
+                  </svg>
+                </div>
+              </div>
+              <div class="pad-footer">
+                <button type="button" class="button button-primary" id="pad-to-upload" title="提交后由百炼分析手稿" disabled>提交手写作答</button>
+                <p class="scratchpad-note" id="pad-mode-note"></p>
+                <p class="upload-status" id="pad-submit-status" role="status"></p>
+                <div id="pad-feedback" class="image-feedback" aria-live="polite" hidden></div>
+              </div>
+            </div>
+          </section>
+          <section id="pane-photo" class="submit-pane" aria-labelledby="tab-photo" hidden>
+            <input id="manuscript" type="file" accept="image/jpeg,image/png,image/webp" aria-label="解题手稿照片" hidden>
+            <div id="upload-area" class="upload-area">
+              <button class="button button-outline" id="choose-file" type="button">选择照片</button>
+              <span>也可拖入图片。支持 JPG、PNG 或 WebP，单张 6 MB 以内。</span>
+            </div>
+            <div id="upload-preview" class="upload-preview" hidden>
+              <img id="preview-image" alt="解题手稿预览">
+              <div class="preview-meta"><span id="preview-name"></span><button type="button" id="remove-file" class="text-button">移除</button></div>
+            </div>
+            <div class="upload-actions">
+              <button class="button button-primary" id="grade-image" type="button" hidden>提交批改</button>
+              <button type="button" id="load-sample" class="text-button" hidden>载入示例手稿</button>
+            </div>
+            <p id="upload-status" class="upload-status" role="status"></p>
+            <div id="image-feedback" class="image-feedback" aria-live="polite" hidden></div>
+            <p class="upload-note" id="upload-note">演示模式 · 可预览照片和内置反馈</p>
+          </section>
+          </div>
+          <details id="followup-section" class="followup-section" hidden>
+            <summary>AI 问答</summary>
+            <div id="followup-thread" class="followup-thread" aria-live="polite"></div>
+            <form id="followup-form">
+              <label for="followup-input">围绕这份手稿或批改追问</label>
+              <textarea id="followup-input" rows="2" maxlength="600" required placeholder="例如：这一步为什么不能这样变形？"></textarea>
+              <button type="submit" class="button button-primary button-compact" id="followup-submit">发送</button>
+              <p id="followup-status" class="upload-status" role="status"></p>
+            </form>
+          </details>
+        </article>
+
+        <section class="resources" id="problem-resources" aria-label="本题参考解析">
+          <div id="explanations"></div>
+          <div id="grading-history"></div>
+        </section>
+        <nav id="step-navigation" class="step-navigation" aria-label="切换题目"></nav>
+        <p class="shortcut-hint" id="shortcut-hint">快捷键：Enter 提交 · Alt + ←/→ 切换题目 · 草稿板内按住空格拖动画布</p>
+      </div>
+    </div>
+  </main>
+
+  <section id="workbook-print" aria-label="作业打印稿"></section>
+
+  <dialog id="backup-dialog" class="modal" aria-labelledby="backup-title">
+    <div class="modal-head">
+      <h2 id="backup-title">学习进度管理</h2>
+      <button type="button" class="text-button" id="close-backup" aria-label="关闭">关闭</button>
+    </div>
+    <p class="modal-desc" id="backup-summary"></p>
+    <div class="modal-actions">
+      <button type="button" class="button button-primary" id="export-progress">导出进度 (JSON)</button>
+      <button type="button" class="button button-outline" id="import-progress">导入进度</button>
+      <input type="file" id="import-progress-file" accept="application/json" hidden>
+    </div>
+    <p class="modal-status" id="backup-status" role="status"></p>
+    <div class="modal-danger">
+      <button type="button" class="text-button danger-text" id="reset-progress">清空本浏览器全部记录</button>
+    </div>
+  </dialog>
+</body>
+</html>

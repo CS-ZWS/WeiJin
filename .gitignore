@@ -1,0 +1,22 @@
+# Local config and credentials
+.env
+.env.*
+!.env.example
+local.env
+*.csv
+
+# Course data from the local deployment
+/data.js
+/exam-bank.js
+/extra-bank.js
+/polish-data.js
+/workbook-data.js
+/workbook/
+
+# Local student data and generated packages
+/uploads/
+/submissions/
+/drafts/
+*.pdf
+*.zip
+node_modules/
