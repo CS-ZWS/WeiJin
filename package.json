@@ -1,8 +1,8 @@
 {
   "name": "weijin-math-practice",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "description": "Math analysis practice bank and optional Bailian grading",
   "engines": { "node": ">=22" },
-  "scripts": { "start": "node server.cjs" }
+  "scripts": { "start": "node server.cjs", "test": "node --test checks.cjs" }
 }

@@ -6,6 +6,7 @@ const { readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { createHmac, timingSafeEqual } = require('node:crypto');
 const { problems } = require('./data.js');
+const { tutor, examGuard, validateHistory } = require('./tutor-service.cjs');
 const { problems: workbookProblems } = require('./workbook-data.js');
 const problemIndex = new Map([...problems, ...workbookProblems].map(problem => [problem.id, problem]));
 
@@ -31,18 +32,21 @@ const apiKey = process.env.BAILIAN_API_KEY?.trim() || process.env.DASHSCOPE_API_
 const configuredUrl = process.env.BAILIAN_BASE_URL?.trim() || process.env.DASHSCOPE_BASE_URL?.trim()
   || (apiKey ? 'https://dashscope.aliyuncs.com/compatible-mode/v1' : '');
 const model = process.env.BAILIAN_MODEL?.trim() || 'qwen3.7-plus';
+const exams = examGuard(apiKey || 'offline', problemIndex);
 const maxImageBytes = 6 * 1024 * 1024;
-const maxBodyBytes = Math.ceil(maxImageBytes * 4 / 3) + 4096;
+const maxBodyBytes = Math.ceil(maxImageBytes * 4 / 3) + 65536;
 const maxTextLength = 2400;
 const limits = new Map();
 let pendingGrading = 0;
 const assets = new Map([
+  ...['spot-bank.js', 'learning-data.js', 'study.js', 'tutor.js'].map(file => ['/' + file, [file, 'text/javascript']]),
   ['/', ['index.html', 'text/html']], ['/index.html', ['index.html', 'text/html']],
   ['/exam-bank.js', ['exam-bank.js', 'text/javascript']],
   ['/extra-bank.js', ['extra-bank.js', 'text/javascript']],
   ['/polish-data.js', ['polish-data.js', 'text/javascript']],
   ['/pad-ink.js', ['pad-ink.js', 'text/javascript']],
   ['/workbook-data.js', ['workbook-data.js', 'text/javascript']],
+  ['/workbook-concepts.js', ['workbook-concepts.js', 'text/javascript']],
   ['/workbook.js', ['workbook.js', 'text/javascript']],
   ['/styles.css', ['styles.css', 'text/css']], ['/app.js', ['app.js', 'text/javascript']], ['/data.js', ['data.js', 'text/javascript']],
   ['/vendor/katex/katex.min.js', ['vendor/katex/katex.min.js', 'text/javascript']],
@@ -64,7 +68,7 @@ const systemPrompt = [
   '若提供原题图，以原题图中的公式、图形和小题为准。原题和学生手稿是两种独立材料，转写仅包含学生实际书写。原题图没有参考答案时，自行核对数学过程。只对能读清的已作答小题给具体反馈；对未作答或看不清的题号说明情况，不填造作答内容。',
   '先按原有顺序逐行转写图片中实际可见的解题内容。跳过标题、题号与页眉。不要把学生写在行首的步骤编号计入内容。保留写错的式子，禁止把它改成正确式再转写。',
   '对于文字推导，保留该解答中实际写出的等式与逻辑。可以按推导步骤分行，保留原始表述和错误。',
-  '只依据看得清或学生已确认的内容批改。定位第一处可确认的数学问题，line 填该行在 transcription 数组中从 1 开始的位置，quote 原样复制该数组元素的完整字符串，给一条提示。',
+  '只依据看得清或学生已确认的内容批改。定位第一处可确认的数学问题，line 填该行在 transcription 数组中从 1 开始的位置，quote 原样复制该数组元素的完整字符串，给一条提示。只说明这一处根因及检验依据。由该错误引起的后续数值偏差不能重复计为另一处独立错误。',
   '若模糊或缺失位置影响判断，选择 uncertain 并提一个具体确认问题。未完成但未发现确定错误时选 incomplete。可辨识解法完整且合理时选 sound。',
   '对客观题，先分别核对最终答案和写出的过程。先找出解答中独立成立、且对解题有实际贡献的步骤，例如正确拆项、正确算出一个必要子式、正确确定一个单侧极限。能找到时，将对应的完整一行原样复制到 progressQuote。只有抄题、写公式名称或偶然写对无关事实，不算有效步骤。',
   '再给客观题 verdict。全对且没有实质性过程漏洞为 correct。最终答案正确但写出的过程有重大缺口或错误，或者有有效步骤但最终答案错了、没有写完，这两类均为 partial。尤其是已正确完成一个必要的小步骤，后来发生导致最终答案错误的计算或推理错误，仍是 partial。能确认答案错误且不存在有效步骤为 incorrect。看不清或证据不足为 ungraded。仅写出正确的选择或填空结果即可判 correct。',
@@ -268,18 +272,13 @@ function verifyAskToken(token, problem) {
 
 async function followup(response, body, problem) {
   const context = verifyAskToken(body.token, problem);
-  const history = body.history;
-  if (!Array.isArray(history) || !history.length || history.length > 9 || history.length % 2 !== 1
-    || history.some((entry, index) => entry?.role !== (index % 2 === 0 ? 'user' : 'assistant')
-      || typeof entry.content !== 'string' || !entry.content.trim() || entry.content.length > (entry.role === 'user' ? 600 : 1600))) {
-    throw requestError(400, '请输入 600 字以内的追问。');
-  }
+  const history = validateHistory(body.history);
   const content = [
     ...await questionImages(problem),
     { type: 'text', text: JSON.stringify({ ...questionData(problem), 手稿与批改: context, 对话: history }) },
   ];
   const result = await complete(response, followupPrompt, content, 1500);
-  const reply = cleanText(JSON.parse(result.choices?.[0]?.message?.content)?.reply, 1600);
+  const reply = cleanText(JSON.parse(result.choices?.[0]?.message?.content)?.reply, 1600).replace(/\*\*([^*\n]+)\*\*/g, '$1');
   if (!reply) throw new Error('Unexpected follow-up response');
   sendJson(response, 200, { reply });
 }
@@ -288,14 +287,24 @@ async function grade(request, response) {
   if (!endpoint) return sendJson(response, 503, { error: '当前为演示模式，尚未配置百炼批改服务。' });
   if (request.headers['sec-fetch-site'] === 'cross-site') throw requestError(403, '请从题库网页提交解答。');
   const body = await readJson(request);
-  const problem = problemIndex.get(body?.id);
+  if (!body || typeof body !== 'object') throw requestError(400, '请求格式无效。');
+  const state = exams.handle(request, response, body);
+  if (state) return sendJson(response, 200, state);
+  const problem = problemIndex.get(body.id);
   if (!problem) throw requestError(400, '题号不存在。');
+  if (body.action === 'tutor') {
+    beginGrading(request);
+    try {
+      const result = await tutor(response, body, problem, { questionData, questionImages, imageContent, verifyPhoto, complete });
+      return sendJson(response, 200, result);
+    } finally { pendingGrading--; }
+  }
   if (body.action === 'followup') {
     beginGrading(request);
     try { return await followup(response, body, problem); }
     finally { pendingGrading--; }
   }
-  if (body.action) throw requestError(400, '请求类型无效。');
+  if (body.action && body.action !== 'exam-grade') throw requestError(400, '请求类型无效。');
   const isText = typeof body.text === 'string';
   const text = isText ? body.text.trim() : '';
   if (isText && (body.photo || !problem.open || !text || text.length > maxTextLength)) {
@@ -316,7 +325,7 @@ async function grade(request, response) {
     content.push({ type: 'text', text: prompt });
     const result = formatResult(await complete(response, systemPrompt, content, 2700), problem);
     if (!isText) result.askToken = issueAskToken(problem, result);
-    sendJson(response, 200, result);
+    sendJson(response, 200, body.action === 'exam-grade' ? exams.seal(body, result) : result);
   } finally {
     pendingGrading--;
   }
@@ -354,7 +363,10 @@ const server = http.createServer(async (request, response) => {
     const path = new URL(request.url, 'http://localhost').pathname;
     const pathname = path === '/math' ? '/' : path.startsWith('/math/') ? path.slice('/math'.length) : path;
     if (request.method === 'POST' && path === '/api/grade') return await grade(request, response);
-    if (request.method === 'GET' && path === '/api/status') return sendJson(response, 200, { live: Boolean(endpoint) });
+    if (request.method === 'GET' && path === '/api/status') {
+      exams.browser(request, response);
+      return sendJson(response, 200, { live: Boolean(endpoint), tutor: Boolean(endpoint), version: '1.5.0' });
+    }
     const font = /^\/vendor\/katex\/fonts\/[A-Za-z0-9_-]+\.woff2$/.test(pathname);
     const asset = assets.get(pathname) ?? (font ? [pathname.slice(1), 'font/woff2'] : null);
     if (!['GET', 'HEAD'].includes(request.method) || !asset) return sendJson(response, 404, { error: '页面不存在。' });

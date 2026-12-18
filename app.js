@@ -158,9 +158,9 @@ function normalizeReview(record) {
   if (typeof record?.topic !== 'string' || !Array.isArray(record.ids)) return null;
   const ids = [...new Set(record.ids)].filter((id) => {
     const p = problemById.get(id);
-    return p?.chapter === record.chapter && p.topic === record.topic;
+    return p && p.chapter === record.chapter && (p.topic === record.topic || p.skillId === record.skillId && record.skillId);
   });
-  return ids.length ? { topic: record.topic, chapter: record.chapter, ids } : null;
+  return ids.length ? { topic: record.topic, chapter: record.chapter, skillId: record.skillId, ids } : null;
 }
 
 function mapMockRecords(records) {
@@ -180,13 +180,16 @@ function mapMockRecords(records) {
     out.set(item.id, {
       id: item.id, paperId: item.paperId, ids, startedAt: item.startedAt,
       index: Number.isInteger(item.index) && item.index >= 0 && item.index < ids.length ? item.index : 0,
-      countdown: item.countdown !== false, finished,
+      countdown: item.countdown !== false, finished, weighted: item.weighted === true,
       submittedAt: finished && Number.isFinite(item.submittedAt) ? item.submittedAt : 0,
       reason: item.reason === 'timeout' ? 'timeout' : 'manual',
       elapsed: Number.isFinite(item.elapsed) ? Math.min(MOCK_DURATION_SEC, Math.max(0, item.elapsed)) : 0,
       answers: validEntries(item.answers).filter((entry) => Array.isArray(entry[1]))
         .map(([id, values]) => [id, values.slice(0, 16).map((value) => typeof value === 'string' ? value.slice(0, maxOpenAnswer) : null)]),
       handwriting: [...new Map(validEntries(item.handwriting).flatMap(([id, hand]) => {
+        if (hand?.state === 'sealed' && typeof hand.receipt === 'string' && hand.receipt.length <= 64000) {
+          return [[id, { state: 'sealed', receipt: hand.receipt }]];
+        }
         if (!hand || !['pending', 'ready', 'failed'].includes(hand.state)) return [];
         const grade = normalizeGrade(id, hand.grade);
         return [[id, { state: grade ? 'ready' : hand.state === 'pending' ? 'pending' : 'failed', grade }]];
@@ -217,7 +220,7 @@ function retainMockRecords() {
 function saveMockAttempt(session = quizState) {
   if (session?.mode !== 'mock') return;
   const { id, paperId, questions, index, startedAt, countdown, answers, results, flagged, finished, elapsed, submittedAt, reason, handwriting, textSelected } = session;
-  mockRecords.set(id, { id, paperId, ids: questions.map((q) => q.id), index, startedAt, countdown,
+  mockRecords.set(id, { id, paperId, weighted: session.weighted, ids: questions.map((q) => q.id), index, startedAt, countdown,
     handwriting: [...handwriting], textSelected: [...textSelected],
     answers: [...answers], results: [...results], flagged: [...flagged], finished, elapsed, submittedAt, reason });
   persistMockRecords();
@@ -241,7 +244,7 @@ function mockTitle(paperId) {
 function startReview(problems) {
   const [first] = problems;
   if (!first) return;
-  reviewRun = { topic: first.topic, chapter: first.chapter, ids: problems.map((p) => p.id) };
+  reviewRun = { topic: first.steps ? '找错练习' : first.topic, skillId: first.skillId, chapter: first.chapter, ids: problems.map((p) => p.id) };
   writeStorage(reviewRunKey, reviewRun);
   location.hash = '#review/0';
 }
@@ -295,6 +298,7 @@ function addText(parent, tag, text, className) {
 }
 
 function addFormula(parent, source, display = false) {
+  source = source.replace(/\\?\t(?=an\b|ext\b|o\b|heta\b|imes\b)/g, '\\t').replace(/\\?\f(?=rac\b)/g, '\\f');
   const element = addText(parent, 'span', '', display ? 'formula-display' : 'formula-inline');
   if (window.katex) {
     try {
@@ -339,6 +343,7 @@ function showProgress() {
   }
   updateHeroActions();
   renderReviewGroups();
+  renderStudyPlan();
 }
 
 function updateHeroActions() {
@@ -402,8 +407,22 @@ function renderBank() {
 
   const spotQuestions = inGroup('spot');
   const spotDone = spotQuestions.filter((q) => solved.has(q.id)).length;
-  ui['spot-count'].textContent = `查看 ${spotQuestions.length} 题 →`;
-  if (ui['spot-done']) ui['spot-done'].textContent = `已对 ${spotDone} / ${spotQuestions.length}`;
+  ui['spot-done'].textContent = '已对 ' + spotDone + ' / ' + spotQuestions.length;
+  const spotList = ui['spot-list'];
+  spotList.replaceChildren();
+  for (const chapter of chapterList) {
+    const questions = spotQuestions.filter(p => p.chapter === chapter.id);
+    if (!questions.length) continue;
+    const section = addText(spotList, 'section', '', 'spot-row');
+    addText(section, 'h3', chapter.title);
+    const links = addText(section, 'div', '', 'quiz-pills');
+    for (const p of questions) {
+      const state = solved.has(p.id) ? 'correct' : wrong.has(p.id) ? 'wrong' : '';
+      const link = addText(links, 'a', p.id.split('-').at(-1).padStart(2,'0'), 'quiz-pill ' + state);
+      link.href = '#spot/' + p.id;
+      link.setAttribute('aria-label', displayTitle(p) + (resultLabels[state] ?? ''));
+    }
+  }
   renderPaperGrid();
   renderMockHistory();
   renderRubricQuestions();
@@ -424,7 +443,7 @@ function reviewGroups() {
   for (const id of wrong) {
     const p = problemById.get(id);
     if (!p) continue;
-    const key = p.chapter + '\n' + p.topic;
+    const key = p.chapter + '\n' + p.skillId + (p.steps ? '/spot' : '');
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(p);
   }
@@ -442,7 +461,7 @@ function renderReviewGroups() {
   const list = addText(container, 'ul', '', 'study-links');
   for (const questions of groups) {
     const row = addText(list, 'li', '');
-    const button = addText(row, 'button', questions[0].topic + ' · ' + questions.length + ' 题', 'text-button');
+    const button = addText(row, 'button', (questions[0].steps ? displayTitle(questions[0]) : questions[0].topic) + ' · ' + questions.length + ' 题', 'text-button');
     button.type = 'button';
     button.addEventListener('click', () => startReview(questions));
   }
@@ -450,12 +469,7 @@ function renderReviewGroups() {
 
 function reviewAlternatives() {
   const handled = new Set(reviewRun.ids);
-  const exact = problemList.filter((p) => !handled.has(p.id) && p.chapter === reviewRun.chapter && p.topic === reviewRun.topic);
-  const words = reviewRun.topic.split(/[·、与及]/).map((word) => word.trim()).filter((word) => word.length >= 3);
-  const nearby = problemList.filter((p) => !handled.has(p.id) && p.chapter === reviewRun.chapter && p.topic !== reviewRun.topic
-    && words.some((word) => p.topic.includes(word)));
-  return [...exact, ...nearby].sort((a, b) => Number(a.topic !== reviewRun.topic) - Number(b.topic !== reviewRun.topic)
-    || Number(solved.has(a.id)) - Number(solved.has(b.id)) || Number(wrong.has(a.id)) - Number(wrong.has(b.id))).slice(0, 2);
+  return similarQuestions(problemById.get(reviewRun.ids[0]), handled);
 }
 
 function renderReviewSummary() {
@@ -469,7 +483,7 @@ function renderReviewSummary() {
     addText(box, 'h3', '练一道同类题');
     const list = addText(box, 'ul', '', 'study-links');
     for (const p of similar) {
-      const link = addText(addText(list, 'li', ''), 'a', p.title + ' · ' + p.topic);
+      const link = addText(addText(list, 'li', ''), 'a', p.steps ? displayTitle(p) : p.title + ' · ' + p.topic);
       link.href = '#' + groupOf(p) + '/' + p.id;
     }
   } else addText(box, 'p', '当前题库暂无其他同类题。');
@@ -482,21 +496,13 @@ function renderReviewSummary() {
   box.hidden = false;
 }
 
-function scoreResults(results, total) {
-  let points = 0;
-  for (const value of results) {
-    if (value === 'correct') points++;
-    if (value === 'partial') points += 0.5;
-  }
-  return total ? Math.round(points / total * 100) : 0;
-}
-
 function mockScore(record) {
-  return scoreResults(record.results.map((entry) => entry[1]), record.ids.length);
+  return referenceScore(record.ids.map(id => problemById.get(id)), new Map(record.results), record.weighted);
 }
 
-function recordProblemResult(problemId, result) {
+function recordProblemResult(problemId, result, exam = false, level) {
   if (!['correct', 'partial', 'wrong'].includes(result)) return false;
+  if (exam !== null) trackStudy(problemId, result, exam, level);
   if (result === 'correct') { solved.add(problemId); wrong.delete(problemId); }
   else { solved.delete(problemId); wrong.add(problemId); }
   if (result === 'partial') partial.add(problemId);
@@ -522,7 +528,7 @@ function renderMockHistory() {
   const list = addText(container, 'ul', '', 'study-links mock-history-list');
   for (const record of records) {
     const row = addText(list, 'li', '');
-    const state = record.finished ? mockScore(record) + ' 分' : '继续作答';
+    const state = record.finished ? '参考 ' + mockScore(record) + ' 分' : '继续作答';
     addText(row, 'a', mockTitle(record.paperId)).href = mockHref(record);
     addText(row, 'span', new Date(record.startedAt).toLocaleString('zh-CN') + ' · ' + state, 'problem-source');
   }
@@ -547,7 +553,7 @@ function renderPaperGrid() {
     addText(top, 'span', paper.volLabel, 'paper-vol');
     const scores = [...mockRecords.values()].filter((record) => record.finished && record.paperId === paper.id).map(mockScore);
     if (Number.isFinite(mockScores[paper.id]?.score)) scores.push(mockScores[paper.id].score);
-    if (scores.length) addText(top, 'span', `最佳 ${Math.max(...scores)} 分`, 'paper-score');
+    if (scores.length) addText(top, 'span', `最佳参考 ${Math.max(...scores)} 分`, 'paper-score');
     addText(card, 'div', paper.name, 'paper-title');
     const done = paper.questions.filter((q) => solved.has(q.id)).length;
     const meta = addText(card, 'div', '', 'paper-meta');
@@ -575,7 +581,7 @@ function updateTopicOptions() {
   select.replaceChildren();
   addFilterOption(select, '', '全部知识点');
   const pool = selectedChapter() ? inGroup(selectedChapter()) : problemList;
-  const topics = [...new Set(pool.map((problem) => problem.topic))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  const topics = [...new Set(pool.filter(p => !p.steps).map((problem) => problem.topic))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
   for (const topic of topics) addFilterOption(select, topic);
   if ([...select.options].some((option) => option.value === previous)) select.value = previous;
 }
@@ -592,13 +598,13 @@ function renderQuestionResults() {
   const query = normalizeSearch(ui['filter-query'].value);
   const pool = group ? inGroup(group) : problemList;
   const results = pool.filter((problem) => {
-    if (topic && problem.topic !== topic) return false;
+    if (topic && (problem.steps || problem.topic !== topic)) return false;
     if (difficulty && problem.difficulty !== difficulty) return false;
     if (status === 'wrong' && !wrong.has(problem.id)) return false;
     if (status === 'solved' && !solved.has(problem.id)) return false;
     if (status === 'unsolved' && solved.has(problem.id)) return false;
     if (status === 'starred' && !starred.has(problem.id)) return false;
-    const searchable = [problem.id, problem.title, problem.topic, problem.difficulty, problem.prompt, problem.formula, problem.sourceLabel].join(' ');
+    const searchable = [problem.id, displayTitle(problem), problem.steps ? '' : problem.topic, problem.difficulty, problem.prompt, problem.formula, problem.sourceLabel].join(' ');
     return !query || normalizeSearch(searchable).includes(query);
   });
   ui['filter-summary'].textContent = results.length
@@ -614,13 +620,13 @@ function renderQuestionResults() {
     const row = addText(list, 'li', '');
     const link = addText(row, 'a', '', 'question-result');
     link.href = '#' + groupOf(problem) + '/' + problem.id;
-    addText(link, 'strong', problem.title);
-    const metaParts = [problem.sourceLabel ?? ('题号 ' + problem.id + ' · ' + problem.topic)];
+    addText(link, 'strong', displayTitle(problem));
+    const metaParts = [problem.steps ? '找出第一处错误' : problem.sourceLabel ?? ('题号 ' + problem.id + ' · ' + problem.topic)];
     if (problem.difficulty) metaParts.push(problem.difficulty);
     addText(link, 'span', metaParts.join(' · '), 'question-origin');
     if (partial.has(problem.id)) addText(link, 'span', '部分正确', 'review-status is-partial');
     else if (wrong.has(problem.id)) addText(link, 'span', '待重做', 'review-status is-wrong');
-    else if (solved.has(problem.id)) addText(link, 'span', '已做对', 'review-status is-solved');
+    else if (solved.has(problem.id)) addText(link, 'span', studyLabels[studyRecords.get(problem.id)?.result] ?? '已做对', 'review-status is-solved');
     else if (starred.has(problem.id)) addText(link, 'span', '★ 收藏', 'review-status is-starred');
   }
 }
@@ -770,7 +776,7 @@ function createMockSession(paperKey) {
   const questions = paper ? [...paper.questions] : pickSmartMockQuestions();
   quizState = {
     id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 11),
-    mode: 'mock', paperId: paperKey, title: mockTitle(paperKey),
+    mode: 'mock', weighted: true, paperId: paperKey, title: mockTitle(paperKey),
     questions, index: 0,
     results: new Map(), answers: new Map(), flagged: new Set(), handwriting: new Map(), textSelected: new Set(),
     startedAt: Date.now(), elapsed: 0, finished: false, countdown: true, timerId: null,
@@ -798,7 +804,7 @@ function startMockSession(paperKey = 'smart') {
 
 function gradeMockQuestion(problem, values, hand, useText) {
   if (hand && !useText) {
-    if (hand.state === 'pending') return 'review';
+    if (hand.state === 'pending' || hand.state === 'sealed') return 'review';
     if (hand.state === 'ready') {
       if (problem.open || problem.steps) return 'self';
       return verdictStates[hand.grade.verdict] ?? 'review';
@@ -821,10 +827,11 @@ function finalizeMock(reason) {
   for (const q of quizState.questions) {
     const result = gradeMockQuestion(q, quizState.answers.get(q.id), quizState.handwriting.get(q.id), quizState.textSelected.has(q.id));
     quizState.results.set(q.id, result);
-    recordProblemResult(q.id, result);
+    recordProblemResult(q.id, result, true);
   }
   saveProblemResults();
   saveMockAttempt();
+  syncExam(quizState);
 }
 
 function finishCurrentQuiz() {
@@ -896,11 +903,11 @@ function renderQuizBar() {
     if (['correct', 'partial', 'wrong'].includes(state)) btn.classList.add(state);
     if (state) btn.setAttribute('aria-label', `第 ${i + 1} 题，${resultLabels[state]}`);
     else if (isMock && (hasFilledAnswer(quizState.answers.get(q.id))
-      || ['pending', 'ready'].includes(quizState.handwriting.get(q.id)?.state))) btn.classList.add('answered');
+      || ['pending', 'ready', 'sealed'].includes(quizState.handwriting.get(q.id)?.state))) btn.classList.add('answered');
     btn.onclick = () => {
       ui['quiz-summary'].hidden = true;
       ui['problem-panel'].hidden = false;
-      ui['problem-resources'].hidden = false;
+      ui['problem-resources'].hidden = Boolean(mockInProgress());
       ui['step-navigation'].hidden = false;
       location.hash = isMock ? mockHref(quizState, i) : `#quiz/${i}`;
     };
@@ -909,7 +916,7 @@ function renderQuizBar() {
   ui['finish-quiz'].textContent = quizState.finished ? '查看成绩单' : (isMock ? '交卷阅卷' : '结束速测');
 }
 
-function renderUniversalExplanation(container, problem) {
+function renderUniversalExplanation(container, problem, includeKnowledge = true) {
   const answer = addText(container, 'p', '', 'reference-answer');
   answer.append('标准答案：');
   if (problem.open) {
@@ -927,7 +934,7 @@ function renderUniversalExplanation(container, problem) {
     writeRich(ansSpan, problem.choices[problem.correct]);
   }
   addRich(container, 'div', problem.explanation, 'solution-steps');
-  if (problem.knowledge) {
+  if (includeKnowledge && problem.knowledge) {
     const kb = addText(container, 'div', '', 'knowledge-block');
     addText(kb, 'strong', `知识点 · ${problem.topic}：`);
     addRich(kb, 'span', problem.knowledge);
@@ -949,6 +956,7 @@ function renderQuizSummary() {
   if (!quizState) return;
   const isMock = quizState.mode === 'mock';
   if (isMock && !quizState.finished) return;
+  resetTutorView();
   quizState.finished = true;
   stopQuizTimer();
 
@@ -957,7 +965,7 @@ function renderQuizSummary() {
   const partialCount = [...quizState.results.values()].filter((v) => v === 'partial').length;
   const selfPending = [...quizState.results.values()].filter((v) => v === 'self').length;
   const reviewPending = [...quizState.results.values()].filter((v) => v === 'review').length;
-  const score = scoreResults(quizState.results.values(), total);
+  const score = referenceScore(quizState.questions, quizState.results, quizState.weighted);
   const box = ui['quiz-summary'];
   box.replaceChildren();
   addText(box, 'h2', isMock ? `模考成绩单 · ${quizState.title}` : '练习结果');
@@ -972,6 +980,9 @@ function renderQuizSummary() {
     addText(card, 'span', k);
     addText(card, 'strong', v);
   });
+  if (isMock) addText(box, 'p', quizState.weighted
+    ? '模拟评分，按填空或选择 4、计算题 6、证明题 8、综合题 10 的相对权重折算为百分制。'
+    : '旧版模拟评分，各题等权折算为百分制。', 'problem-source');
   if (partialCount) addText(box, 'p', `${partialCount} 道题部分正确，每题按该题分值的 50% 计入。`);
   if (selfPending) addText(box, 'p', `还有 ${selfPending} 道题待自评，确认后会更新成绩。`);
   if (reviewPending) addText(box, 'p', `${reviewPending} 道手写题待复核，暂未计分。`);
@@ -991,6 +1002,11 @@ function renderQuizSummary() {
     const compare = addText(body, 'div', '', 'mock-compare');
     const submission = isMock ? quizState.answers.get(q.id) : answerDrafts.get(q.id);
     const hand = isMock ? quizState.handwriting.get(q.id) : null;
+    if (isMock) {
+      const [type, weight] = scoreType(q);
+      addText(compare, 'span', type + (quizState.weighted ? ' · 权重 ' + weight : ''));
+      addText(compare, 'a', '回看本题与助教', 'feedback-next').href = mockHref(quizState, idx);
+    }
     if (hand) {
       const usesHand = !quizState.textSelected.has(q.id) && (hand.state !== 'failed' || !hasFilledAnswer(submission));
       addText(compare, 'span', usesHand ? '本题采用手写作答' : '本题采用文字作答');
@@ -1011,15 +1027,24 @@ function renderQuizSummary() {
       okBtn.type = 'button';
       okBtn.onclick = () => {
         quizState.results.set(q.id, 'correct');
-        recordProblemResult(q.id, 'correct');
+        recordProblemResult(q.id, 'correct', isMock);
         saveProblemResults();
         saveMockAttempt(); renderQuizSummary();
+      };
+      const half = addText(selfRow, 'button', '部分正确', 'self-grade-btn' + (res === 'partial' ? ' is-ok active' : ''));
+      half.type = 'button';
+      half.onclick = () => {
+        quizState.results.set(q.id, 'partial');
+        recordProblemResult(q.id, 'partial', isMock);
+        saveProblemResults();
+        saveMockAttempt();
+        renderQuizSummary();
       };
       const noBtn = addText(selfRow, 'button', '✕ 标为未做对', `self-grade-btn is-no${res === 'wrong' ? ' active' : ''}`);
       noBtn.type = 'button';
       noBtn.onclick = () => {
         quizState.results.set(q.id, 'wrong');
-        recordProblemResult(q.id, 'wrong');
+        recordProblemResult(q.id, 'wrong', isMock);
         saveProblemResults();
         saveMockAttempt(); renderQuizSummary();
       };
@@ -1029,6 +1054,7 @@ function renderQuizSummary() {
 
     const expBox = addText(body, 'div', '', 'mock-review-exp');
     renderUniversalExplanation(expBox, q);
+    if (q.rubric) renderRubric(disclosure(expBox, '步骤与自评依据'), q.rubric);
   });
 
   const actions = addText(box, 'div', '', 'quiz-summary-actions');
@@ -1069,9 +1095,9 @@ function updateStarButton() {
 
 function renderFocusNavigation({ group, chapter, index, questions, isQuiz, isMock }) {
   const back = document.querySelector('.back-link');
-  back.href = activeRoute.isWorkbook ? '#homework' : '#bank';
+  back.href = activeRoute.isWorkbook ? '#homework' : isMock ? '#mock-section' : group === 'spot' ? '#spot-section' : '#bank';
   back.textContent = activeRoute.isWorkbook ? '← 作业练习' : '← 返回题库';
-  ui['focus-chapter'].textContent = chapter?.title ?? '找错练习';
+  ui['focus-chapter'].textContent = activeProblem.steps ? '找错练习' : chapter?.title ?? '找错练习';
   ui['focus-position'].textContent = `${index + 1} / ${questions.length}`;
   const navigation = ui['step-navigation'];
   navigation.hidden = false;
@@ -1108,7 +1134,10 @@ function setSubmitMode(mode) {
     ui['tab-' + name].setAttribute('aria-pressed', String(selected));
     ui['pane-' + name].hidden = !selected;
   }
+  ui['share-answer'].checked = false;
+  updateSharing();
   if (submitMode !== 'draw') {
+    hidePadEraserGuide();
     cancelPadTouches();
     closeFloatingPad();
   }
@@ -1389,15 +1418,36 @@ function disclosure(parent, label) {
   return addText(details, 'div', '', 'disclosure-body');
 }
 
+function renderProblemKnowledge(problem) {
+  const host = ui['problem-knowledge'];
+  host.replaceChildren();
+  const note = problem.workbook ? workbookConcept(problem) : [problem.topic, problem.knowledge];
+  host.hidden = Boolean(mockInProgress() || problem.steps || !note?.[1]?.trim());
+  if (host.hidden) return;
+  const body = disclosure(host, '相关知识点');
+  addText(body, 'strong', note[0]);
+  addRich(body, 'p', note[1]);
+}
+
 function renderExplanations(problem) {
   const container = ui.explanations;
   container.replaceChildren();
-  if (activeRoute?.isMock && quizState && !quizState.finished) {
-    addText(container, 'p', '模考作答中：交卷阅卷后将自动展开全部题目的通用参考解析与知识点。', 'problem-source');
-    return;
+  if (mockInProgress()) return;
+  if (problem.workbook) return renderHomeworkAssessment(container, problem);
+  const solution = disclosure(container, '查看完整解析');
+  solution.parentElement.addEventListener('toggle', () => {
+    if (solution.isConnected && solution.parentElement?.open && activeProblem === problem) markHelp(problem.id, 'solution');
+  });
+  renderUniversalExplanation(solution, problem, Boolean(problem.steps));
+  const discuss = addText(solution, 'button', '这一步没看懂', 'text-button');
+  discuss.type = 'button';
+  discuss.onclick = () => showTutor(true);
+  if (problem.steps) addText(solution, 'p', '错误类型　' + problem.title, 'problem-source');
+  const related = similarQuestions(problem);
+  if (related.length) {
+    const list = disclosure(container, '同类练习');
+    for (const item of related) addText(list, 'a', displayTitle(item), 'related-question').href = '#' + groupOf(item) + '/' + item.id;
   }
-  const solution = disclosure(container, '参考解析');
-  renderUniversalExplanation(solution, problem);
   if (problem.rubric) renderRubric(disclosure(container, '评分点与自核'), problem.rubric);
 }
 
@@ -1508,8 +1558,9 @@ function attachTextGrading(form, problem) {
 
 function renderProblemMeta(container, problem) {
   container.replaceChildren();
-  addText(container, 'span', problem.topic, 'meta-pill');
-  if (problem.difficulty) {
+  if (mockInProgress()) return;
+  if (!problem.steps) addText(container, 'span', problem.topic, 'meta-pill');
+  if (problem.difficulty && !problem.steps) {
     const cls = problem.difficulty === '基础' ? 'diff-basic' : (problem.difficulty === '压轴' ? 'diff-hard' : 'diff-medium');
     addText(container, 'span', problem.difficultyEstimated ? '参考·' + problem.difficulty : problem.difficulty, `meta-pill ${cls}`);
   }
@@ -1518,7 +1569,9 @@ function renderProblemMeta(container, problem) {
   else if (partial.has(problem.id)) result = 'partial';
   else if (wrong.has(problem.id)) result = 'wrong';
   else if (solved.has(problem.id)) result = 'correct';
-  if (result && result !== 'blank') addText(container, 'span', resultLabels[result], `meta-pill state-${result}`);
+  if (problem.workbook) return;
+  const label = result === 'correct' && !activeRoute?.isMock ? studyLabels[studyRecords.get(problem.id)?.result] : null;
+  if (result && result !== 'blank') addText(container, 'span', label || resultLabels[result], `meta-pill state-${result}`);
 }
 
 function renderPadQuestion(problem) {
@@ -1542,7 +1595,7 @@ function renderProblem() {
   const stemWrap = ui['problem-stem-wrap'];
   const formWrap = ui['problem-form-wrap'];
   panel.hidden = false;
-  ui['problem-resources'].hidden = mockInProgress() || Boolean(problem.workbook);
+  ui['problem-resources'].hidden = Boolean(mockInProgress());
   ui['quiz-summary'].hidden = true;
   stemWrap.innerHTML = `
     <div class="problem-meta-row"></div>
@@ -1554,16 +1607,15 @@ function renderProblem() {
       <fieldset class="answer-fields"><legend></legend></fieldset>
       <div class="answer-actions">
         <button class="button button-primary" type="submit">提交答案</button>
-        <button class="text-button hint-button" type="button" aria-expanded="false" aria-controls="question-hint">查看提示</button>
       </div>
-      <div id="question-hint" class="hint" hidden></div>
       <div class="answer-feedback" role="status" hidden>
         <div class="answer-feedback-head"><strong class="answer-result"></strong><span class="feedback-next-slot"></span></div>
         <div class="answer-detail"></div>
       </div>
     </form>`;
   renderProblemMeta(stemWrap.querySelector('.problem-meta-row'), problem);
-  stemWrap.querySelector('h1').textContent = problem.title;
+  stemWrap.querySelector('h1').textContent = mockInProgress()
+    ? '第 ' + (activeRoute.index + 1) + ' 题' : displayTitle(problem);
   writeRich(stemWrap.querySelector('.problem-prompt'), problem.prompt);
   const formulaBox = stemWrap.querySelector('.formula-box');
   if (problem.formula) addFormula(formulaBox, problem.formula, true);
@@ -1572,22 +1624,21 @@ function renderProblem() {
     stemWrap.querySelector('.problem-prompt').remove();
     appendWorkbookStem(stemWrap, problem);
   }
+  renderProblemKnowledge(problem);
   renderPadQuestion(problem);
   const form = formWrap.querySelector('form');
   const fields = form.querySelector('fieldset');
   fields.querySelector('legend').textContent = problem.steps ? '哪一步最先出错？' : (problem.open ? '解答与推导' : '你的答案');
   const renderedInputs = renderFields(fields, problem);
-  const hint = form.querySelector('.hint');
-  writeRich(hint, problem.hint);
-  const hintButton = form.querySelector('.hint-button');
+  initHint(problem);
+  ui['study-help'].hidden = Boolean(mockInProgress());
+  ui['pad-help'].hidden = Boolean(mockInProgress());
   const isActiveMock = mockInProgress();
   const submitBtn = form.querySelector('button[type="submit"]');
   if (isActiveMock && submitBtn) {
     submitBtn.textContent = '提交本次作答';
-    hintButton.hidden = true;
   } else if (problem.workbook) {
     submitBtn.textContent = '保存文字作答';
-    hintButton.hidden = true;
   } else if (problem.open && submitBtn) {
     submitBtn.textContent = '核对参考解答';
   }
@@ -1607,11 +1658,6 @@ function renderProblem() {
       });
     } else if (saved[0] !== null) form.elements.answer.value = saved[0];
   }
-  hintButton.addEventListener('click', () => {
-    hint.hidden = !hint.hidden;
-    hintButton.textContent = hint.hidden ? '查看提示' : '收起提示';
-    hintButton.setAttribute('aria-expanded', String(!hint.hidden));
-  });
   form.addEventListener('input', () => {
     if (deadlinePassed() || (activeRoute?.isMock && quizState.finished)) return;
     const vals = readAnswers(form, problem);
@@ -1660,10 +1706,30 @@ function renderProblem() {
   refreshPadSubmission();
   updateStarButton();
   ui['toggle-star'].hidden = Boolean(problem.workbook);
-  if (!problem.workbook) {
-    renderExplanations(problem);
-    renderFeedbackHistory(problem);
+  renderExplanations(problem);
+  if (!activeRoute.isQuiz && !problem.workbook) {
+    const retry = addText(ui.explanations, 'button', '重新独立练习', 'text-button');
+    retry.type = 'button';
+    retry.id = 'practice-again';
+    retry.hidden = !studyRecords.has(problem.id);
+    retry.onclick = () => {
+      if (!confirm('开始新一轮练习？本题的临时文字、笔迹和助教对话将清空，保留已有成绩。')) return;
+      answerDrafts.delete(problem.id);
+      studyHelp.delete(problem.id);
+      repairDrafts.delete(problem.id);
+      const thread = tutorThreads.get(padKey);
+      if (thread) stopTutor(thread);
+      tutorThreads.delete(padKey);
+      resetTutorView();
+      padSubmissions.delete(padKey);
+      photoFeedbackByKey.delete(padKey);
+      clearPhoto();
+      ui['pad-clear'].click();
+      renderProblem();
+      window.scrollTo(0, 0);
+    };
   }
+  renderFeedbackHistory(problem);
 }
 
 function readAnswers(form, problem) {
@@ -1755,6 +1821,8 @@ function checkAnswer(form, problem) {
   const nextSlot = feedback.querySelector('.feedback-next-slot');
   const detail = feedback.querySelector('.answer-detail');
   if (problem.open) {
+    const level = studyHelp.get(problem.id) ?? 'solo';
+    const submitted = hasFilledAnswer(readAnswers(form, problem));
     const expDetails = ui.explanations.querySelector('details');
     if (expDetails) expDetails.open = true;
     feedback.hidden = false;
@@ -1767,7 +1835,7 @@ function checkAnswer(form, problem) {
     okBtn.type = 'button';
     okBtn.onclick = () => {
       answerRevisions.set(problem.id, Symbol());
-      recordProblemResult(problem.id, 'correct');
+      recordProblemResult(problem.id, 'correct', false, submitted ? level : 'solution');
       saveProblemResults();
       feedback.classList.remove('wrong'); feedback.classList.add('correct');
       heading.textContent = '已标记为掌握。';
@@ -1775,6 +1843,15 @@ function checkAnswer(form, problem) {
       nextSlot.replaceChildren();
       const next = activeRoute?.questions[activeRoute.index + 1];
       if (next) addText(nextSlot, 'a', '下一题', 'feedback-next').href = questionHref(activeRoute, activeRoute.index + 1);
+    };
+    const partly = addText(row, 'button', '部分正确', 'self-grade-btn');
+    partly.type = 'button';
+    partly.onclick = () => {
+      answerRevisions.set(problem.id, Symbol());
+      recordProblemResult(problem.id, 'partial');
+      saveProblemResults();
+      heading.textContent = '已标记为部分正确，加入待复习。';
+      renderProblemMeta(ui['problem-panel'].querySelector('.problem-meta-row'), problem);
     };
     const noBtn = addText(row, 'button', '✕ 有出入（加入错题本）', 'self-grade-btn is-no');
     noBtn.type = 'button';
@@ -1824,12 +1901,13 @@ function checkAnswer(form, problem) {
   }
 
   if (!correct) {
-    writeRich(detail, problem.hint);
+    addText(detail, 'p', problem.steps ? '重新检查前面每一步所用的条件。' : '可以修改作答，或按需查看提示。');
     renderProblemMeta(ui['problem-panel'].querySelector('.problem-meta-row'), problem);
     return;
   }
   renderProblemMeta(ui['problem-panel'].querySelector('.problem-meta-row'), problem);
 
+  if (problem.steps) addRepair(detail, problem);
   if (activeRoute) {
     const next = activeRoute.questions[activeRoute.index + 1];
     if (next) {
@@ -1844,6 +1922,7 @@ function checkAnswer(form, problem) {
 }
 
 function navigate(focusHeading = false) {
+  resetTutorView();
   const previous = activeRoute;
   const route = readRoute();
   activeRoute = route;
@@ -1864,6 +1943,7 @@ function navigate(focusHeading = false) {
       ui['pad-question'].open = true;
     }
     activeProblem = route.problem;
+    if (route.isWorkbook && homeworkRecord(activeProblem.id).help) markHelp(activeProblem.id, homeworkRecord(activeProblem.id).help);
     if (route.isMock) {
       if (!quizState.finished) quizState.elapsed = Math.max(0, Math.floor((Date.now() - quizState.startedAt) / 1000));
       if (!quizState.finished && quizState.elapsed >= MOCK_DURATION_SEC) {
@@ -1873,6 +1953,7 @@ function navigate(focusHeading = false) {
       saveMockAttempt();
       history.replaceState(null, '', mockHref(quizState, route.showSummary ? 'result' : route.index));
       if (!quizState.finished) startSessionTimer();
+      if (!quizState.finished || route.showSummary) syncExam(quizState);
     } else if (!route.isQuiz) stopQuizTimer();
     else if (!quizState.finished && !quizState.timerId) startSessionTimer();
     ui['load-sample'].hidden = activeProblem.id !== sample.problemId || route.isMock;
@@ -1895,13 +1976,10 @@ function navigate(focusHeading = false) {
     refreshFollowup();
     renderBank();
     renderQuestionResults();
+    const target = { '#spot-section': ui['spot-section'], '#homework': ui.homework, '#mock-section': ui['mock-section'], '#all-questions-title': ui['all-questions-title'] }[location.hash];
+    selectCatalog(target ?? ui['catalog-title']);
   }
   if (focusHeading) {
-    if (!route && location.hash === '#homework') {
-      ui['workbook-title'].focus({ preventScroll: true });
-      ui.homework.scrollIntoView();
-      return;
-    }
     window.scrollTo(0, 0);
     document.getElementById(route ? 'problem-title' : 'bank-title')?.focus({ preventScroll: true });
   }
@@ -1952,12 +2030,6 @@ ui['quiz-timer']?.addEventListener('click', () => {
   saveMockAttempt();
   updateTimerDisplay();
 });
-for (const [navId, targetId] of [['nav-mock', 'mock-section'], ['nav-chapters', 'catalog-title'], ['nav-search', 'all-questions-title']]) {
-  ui[navId]?.addEventListener('click', (e) => {
-    e.preventDefault();
-    document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  });
-}
 ui['finish-quiz'].addEventListener('click', finishCurrentQuiz);
 
 // Progress Backup Modal
@@ -1966,6 +2038,8 @@ function updateBackupModal() {
   ui['reset-progress'].textContent = '清空本浏览器全部记录';
   ui['backup-status'].textContent = '';
   ui['backup-status'].classList.remove('error');
+  ui['include-homework'].checked = false;
+  ui['include-homework'].disabled = !workbookReady;
   ui['backup-summary'].textContent = `已做对 ${solved.size} 题 · 待重做 ${wrong.size} 题 · 收藏 ${starred.size} 题 · 模考 ${mockRecords.size} 份 · 批改反馈 ${feedbackRecords.length} 条`;
 }
 
@@ -1978,9 +2052,10 @@ ui['close-backup'].addEventListener('click', () => ui['backup-dialog'].close());
 ui['backup-dialog'].addEventListener('click', (event) => { if (event.target === ui['backup-dialog']) ui['backup-dialog'].close(); });
 
 ui['export-progress'].addEventListener('click', () => {
-  const payload = { version: 3, exportedAt: new Date().toISOString(), solved: [...solved], wrong: [...wrong], partial: [...partial],
-    starred: [...starred], mocks: retainMockRecords(), legacyMockScores: normalizeLegacyScores(mockScores), feedback: feedbackRecords };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const payload = { version: 4, exportedAt: new Date().toISOString(), solved: [...solved], wrong: [...wrong], partial: [...partial],
+    study: [...studyRecords.values()], starred: [...starred], mocks: retainMockRecords(), legacyMockScores: normalizeLegacyScores(mockScores), feedback: feedbackRecords };
+  if (ui['include-homework'].checked) payload.homework = [...workbookRecords.values()];
+  const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -1998,12 +2073,15 @@ ui['import-progress-file'].addEventListener('change', async () => {
   if (!file) return;
   try {
     const data = JSON.parse(await file.text());
-    if (!data || typeof data !== 'object' || (data.version != null && ![1, 2, 3].includes(data.version))
+    if (!data || typeof data !== 'object' || (data.version != null && ![1, 2, 3, 4].includes(data.version))
       || !['solved', 'wrong', 'partial', 'starred', 'mocks', 'feedback'].some((key) => Array.isArray(data[key]))) throw new Error('文件格式无效');
     const validIds = (arr) => Array.isArray(arr) ? arr.filter((id) => problemById.has(id)) : [];
-    for (const id of validIds(data.solved)) recordProblemResult(id, 'correct');
+    const restoredCount = await restoreWorkbookBackup(data.homework);
+    mergeStudy(data.study);
+    writeStorage(studyKey, [...studyRecords.values()]);
+    for (const id of validIds(data.solved)) recordProblemResult(id, 'correct', null);
     for (const id of validIds(data.wrong)) { if (!solved.has(id)) wrong.add(id); }
-    for (const id of validIds(data.partial)) { if (!solved.has(id)) recordProblemResult(id, 'partial'); }
+    for (const id of validIds(data.partial)) { if (!solved.has(id)) recordProblemResult(id, 'partial', null); }
     for (const id of validIds(data.starred)) starred.add(id);
     for (const [id, restored] of mapMockRecords(data.mocks)) {
       const current = mockRecords.get(id);
@@ -2020,7 +2098,7 @@ ui['import-progress-file'].addEventListener('change', async () => {
       writeStorage(feedbackKey, feedbackRecords)].every(Boolean);
     saveProblemResults(); saveIdSet(starKey, starred);
     renderBank(); renderQuestionResults(); updateBackupModal();
-    ui['backup-status'].textContent = written ? '已合并进度、模考记录和批改反馈。' : '已载入本页，浏览器未能保存全部记录，请重新导出备份。';
+    ui['backup-status'].textContent = written ? '已合并进度、模考和反馈。' + (data.homework ? '新增作业 ' + restoredCount + ' 题，已有作业保留。' : '') : '已载入本页，浏览器未能保存全部记录，请重新导出备份。';
   } catch (err) {
     ui['backup-status'].classList.add('error');
     ui['backup-status'].textContent = `导入失败：${err.message || '请检查 JSON 文件'}`;
@@ -2031,6 +2109,11 @@ ui['reset-progress'].addEventListener('click', async () => {
   if (!resetConfirmArmed) { resetConfirmArmed = true; ui['reset-progress'].textContent = '再次点击确认清空全部记录'; return; }
   solved.clear(); wrong.clear(); partial.clear(); starred.clear();
   mockRecords.clear(); mockScores = {}; feedbackRecords = []; reviewRun = null;
+  studyRecords.clear();
+  studyHelp.clear();
+  repairDrafts.clear();
+  for (const thread of tutorThreads.values()) stopTutor(thread);
+  tutorThreads.clear();
   answerDrafts.clear();
   answerRevisions.clear();
   padSubmissions.clear();
@@ -2042,7 +2125,7 @@ ui['reset-progress'].addEventListener('click', async () => {
   quizState = null;
   saveProblemResults(); saveIdSet(starKey, starred);
   try {
-    for (const key of [lastRouteKey, mockRecordsKey, mockScoresKey, feedbackKey, reviewRunKey]) localStorage.removeItem(key);
+    for (const key of [studyKey, lastRouteKey, mockRecordsKey, mockScoresKey, feedbackKey, reviewRunKey]) localStorage.removeItem(key);
   } catch { /* Storage unavailable. */ }
   renderBank(); renderQuestionResults(); updateBackupModal();
   const cleared = await clearWorkbookStorage();
@@ -2057,6 +2140,11 @@ const padCtx = padCanvas.getContext('2d');
 const padWidth = padCanvas.width;
 const padHeight = padCanvas.height;
 const padPenOnlyKey = 'weijin.math-practice.pen-only.v1';
+const padEraserSizeKey = 'weijin.math-practice.eraser-size.v1';
+const padEraserSize = ui['pad-eraser-size'];
+const padEraserGuide = ui['pad-eraser-guide'];
+const savedPadEraserSize = readStorage(padEraserSizeKey, null);
+if (Number.isFinite(savedPadEraserSize)) padEraserSize.value = savedPadEraserSize;
 const padDrafts = new Map();
 let padKey = null;
 let padTool = 'pen';
@@ -2079,6 +2167,44 @@ let padTouchStart = null;
 function applyPadTransform() {
   padPaper.style.transform = `translate(${padOffsetX}px, ${padOffsetY}px) scale(${padScale})`;
   ui['pad-zoom-label'].textContent = `${Math.round(padScale * 100)}%`;
+}
+
+function isPadEraser(tool) {
+  return tool === 'eraser' || tool === 'stroke';
+}
+
+function hidePadEraserGuide() {
+  padEraserGuide.toggleAttribute('hidden', true);
+}
+
+function updatePadEraserGuide(event) {
+  if (padGesture && padGesture.id !== event.pointerId) return;
+  const gesture = padGesture;
+  if (!isPadEraser(gesture?.type ?? padTool) || (!gesture && padSpaceHeld)
+    || (padPenOnly && event.pointerType !== 'pen') || (event.pointerType === 'touch' && !gesture)
+    || (activeRoute?.isMock && quizState.finished)) {
+    hidePadEraserGuide();
+    return;
+  }
+  const paper = padPaper.getBoundingClientRect();
+  const viewport = padViewport.getBoundingClientRect();
+  const { clientX: x, clientY: y } = event;
+  if (x < Math.max(paper.left, viewport.left) || x >= Math.min(paper.right, viewport.right)
+    || y < Math.max(paper.top, viewport.top) || y >= Math.min(paper.bottom, viewport.bottom)) {
+    hidePadEraserGuide();
+    return;
+  }
+  const point = gesture?.raw ?? padPoint(event, paper, { type: padTool, eraserRadius: padEraserSize.valueAsNumber / 2 });
+  padEraserGuide.setAttribute('cx', point.x);
+  padEraserGuide.setAttribute('cy', point.y);
+  padEraserGuide.setAttribute('r', point.r);
+  padEraserGuide.removeAttribute('hidden');
+}
+
+function updatePadEraserSizeLabel() {
+  const diameter = padEraserSize.value;
+  ui['pad-eraser-size-label'].textContent = `${diameter} px`;
+  padEraserSize.setAttribute('aria-valuetext', `${diameter} 像素`);
 }
 
 // Render in paper coordinates while keeping the actual bitmap sharp on high-density displays.
@@ -2166,6 +2292,7 @@ function commitPadInk(strokes) {
 function dismissPadGesture() {
   const id = padGesture?.id;
   padGesture = null;
+  hidePadEraserGuide();
   if (id != null && padViewport.hasPointerCapture(id)) padViewport.releasePointerCapture(id);
   cancelPadTouches();
   cancelAnimationFrame(padFrame);
@@ -2198,9 +2325,13 @@ function switchPadDraft(key) {
 
 function updatePadInputMode() {
   ui['pad-pen-only'].setAttribute('aria-pressed', String(padPenOnly));
-  ui['pad-mode-note'].textContent = padTool === 'lasso'
-    ? '圈住笔迹，再从选框内拖动。'
-    : padPenOnly ? '手写笔书写，单指平移，双指缩放。' : '支持手写笔压感。';
+  const tip = {
+    lasso: '圈住笔迹，再从选框内拖动。',
+    eraser: '擦除圆圈覆盖的笔迹。',
+    stroke: '圆圈碰到笔迹时，擦除整笔。',
+  }[padTool];
+  const pointerTip = padPenOnly ? '手写笔作答，单指平移，双指缩放。' : '';
+  ui['pad-mode-note'].textContent = [tip, pointerTip].filter(Boolean).join(' ') || '支持手写笔压感。';
 }
 
 function setPadTool(tool) {
@@ -2208,8 +2339,11 @@ function setPadTool(tool) {
   cancelPadTouches();
   if (tool !== 'lasso') updatePadSelection(new Set());
   padTool = tool;
+  hidePadEraserGuide();
+  const erasing = isPadEraser(tool);
+  ui['pad-eraser-settings'].hidden = !erasing;
   for (const [id, active] of [['pen', tool === 'pen'], ['pan', tool === 'pan'],
-    ['lasso', tool === 'lasso'], ['eraser', tool === 'eraser' || tool === 'stroke']]) {
+    ['lasso', tool === 'lasso'], ['eraser', erasing]]) {
     ui['pad-' + id].classList.toggle('active', active);
     ui['pad-' + id].setAttribute('aria-pressed', String(active));
   }
@@ -2237,7 +2371,7 @@ function padPoint(event, rect, gesture, ending = false) {
     ? Math.max(0, Math.min(1, event.pressure)) : 0.5;
   const radius = gesture.type === 'pen'
     ? (ending && !pressure ? gesture.raw?.r : undefined) ?? padLineWidth * (0.26 + 0.49 * Math.sqrt(pressure))
-    : 13;
+    : gesture.eraserRadius ?? 0;
   return {
     x: Math.max(0, Math.min(padWidth, (event.clientX - rect.left) / padScale)),
     y: Math.max(0, Math.min(padHeight, (event.clientY - rect.top) / padScale)),
@@ -2361,6 +2495,7 @@ function setPannedPadView(scale, x, y) {
 padViewport.addEventListener('pointerdown', (event) => {
   if (padPenOnly && event.pointerType === 'touch') {
     if (padGesture || padTouches.size >= 2) return;
+    hidePadEraserGuide();
     event.preventDefault();
     padViewport.setPointerCapture(event.pointerId);
     trackPadTouch(event);
@@ -2384,12 +2519,16 @@ padViewport.addEventListener('pointerdown', (event) => {
   if (event.pointerType === 'mouse') padViewport.focus({ preventScroll: true });
   padViewport.setPointerCapture(event.pointerId);
   const gesture = { id: event.pointerId, pointer: event.pointerType, type: usePan ? 'pan' : padTool, x: event.clientX, y: event.clientY,
-    ox: padOffsetX, oy: padOffsetY, dx: 0, dy: 0, color: padColor };
+    ox: padOffsetX, oy: padOffsetY, dx: 0, dy: 0, color: padColor, eraserRadius: padEraserSize.valueAsNumber / 2 };
   padGesture = gesture;
-  if (usePan) return;
+  if (usePan) {
+    hidePadEraserGuide();
+    return;
+  }
   const point = padPoint(event, paperRect, gesture);
   gesture.trace = [point];
   gesture.raw = point;
+  if (isPadEraser(gesture.type)) updatePadEraserGuide(event);
   const box = padSelectionBox;
   if (gesture.type === 'lasso') {
     if (box && point.x >= box.left - 7 && point.x <= box.right + 7
@@ -2409,11 +2548,17 @@ padViewport.addEventListener('pointerdown', (event) => {
 padViewport.addEventListener('pointermove', (event) => {
   if (padTouches.has(event.pointerId)) movePadTouches(event);
   else if (padGesture?.id === event.pointerId) updatePadGesture(event);
+  updatePadEraserGuide(event);
+});
+padViewport.addEventListener('pointerenter', updatePadEraserGuide);
+padViewport.addEventListener('pointerleave', (event) => {
+  if (!padGesture || padGesture.id === event.pointerId) hidePadEraserGuide();
 });
 for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
   padViewport.addEventListener(type, (event) => {
     if (padTouches.delete(event.pointerId)) rebasePadTouches();
     else finishPadGesture(event);
+    if (type === 'pointerup') updatePadEraserGuide(event);
   });
 }
 
@@ -2439,12 +2584,14 @@ padViewport.addEventListener('wheel', (event) => {
   } else {
     setPannedPadView(padScale, padOffsetX - event.deltaX, padOffsetY - event.deltaY);
   }
+  updatePadEraserGuide(event);
 }, { passive: false });
 
 padViewport.addEventListener('keydown', (event) => {
   if (event.code !== 'Space') return;
   event.preventDefault();
   padSpaceHeld = true;
+  if (!padGesture) hidePadEraserGuide();
   padViewport.classList.add('panning');
 });
 function releasePadSpace() {
@@ -2457,9 +2604,12 @@ window.addEventListener('keyup', (event) => { if (event.code === 'Space') releas
 for (const tool of ['pen', 'pan', 'lasso']) ui['pad-' + tool].addEventListener('click', () => setPadTool(tool));
 ui['pad-eraser'].addEventListener('click', () => setPadTool(ui['pad-eraser-kind'].value));
 ui['pad-eraser-kind'].addEventListener('change', () => setPadTool(ui['pad-eraser-kind'].value));
+padEraserSize.addEventListener('input', updatePadEraserSizeLabel);
+padEraserSize.addEventListener('change', () => writeStorage(padEraserSizeKey, padEraserSize.valueAsNumber));
 ui['pad-pen-only'].addEventListener('click', () => {
   cancelPadTouches();
   padPenOnly = !padPenOnly;
+  hidePadEraserGuide();
   writeStorage(padPenOnlyKey, padPenOnly);
   updatePadInputMode();
 });
@@ -2536,6 +2686,7 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
 }
 
 applyPadTransform();
+updatePadEraserSizeLabel();
 updatePadInputMode();
 ui['pad-to-upload'].addEventListener('click', submitPadAnswer);
 
@@ -2676,12 +2827,27 @@ function photoData(file) {
 }
 
 async function requestGrading(body, signal) {
-  const response = await fetch('/api/grade', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || '批改暂未返回，请重试。');
-  return result;
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  if (signal?.aborted) stop();
+  signal?.addEventListener('abort', stop);
+  const timeout = setTimeout(stop, ['exam-start','exam-finish','exam-result'].includes(body.action) ? 9000 : 82000);
+  try {
+    const response = await fetch('/api/grade', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: controller.signal,
+    });
+    const result = await response.json();
+    if (!response.ok || !result || typeof result !== 'object') throw new Error(result?.error || '服务暂未返回有效结果，请重试。');
+    return result;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (controller.signal.aborted) throw new Error('请求超时，请稍后重试。');
+    if (error instanceof SyntaxError || error instanceof TypeError) throw new Error('暂时无法连接 AI 服务。可以继续作答或查看本地提示。');
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', stop);
+  }
 }
 
 function mockPadKey(attemptId, problemId) {
@@ -2727,7 +2893,7 @@ function refreshPadSubmission() {
   status.classList.toggle('error', Boolean(current?.error));
   if (current?.error) status.textContent = current.error;
   else if (current?.pending) status.textContent = '正在识别手稿并分析作答。';
-  else if (mock && !quizState.finished && hand?.state === 'ready') {
+  else if (mock && !quizState.finished && ['ready', 'sealed'].includes(hand?.state)) {
     status.textContent = quizState.textSelected.has(problem.id) ? '手写已分析，本题采用已提交的文字作答。' : '手写作答已提交，交卷后可查看分析。';
   } else if (mock && !quizState.finished && hand && liveGrading) status.textContent = '上次分析未保存，可重新提交手写作答。';
   else if (!liveGrading && !button.hidden && !problem.workbook) status.textContent = '连接批改服务后可提交手写作答。';
@@ -2756,7 +2922,7 @@ function updateMockHand(attemptId, problem, hand, selection) {
   if ((current ?? stored).finished && (selection === 'text' || !textSelected.has(problem.id)) && results.get(problem.id) === 'review') {
     const result = gradeMockQuestion(problem, answers.get(problem.id), hand, textSelected.has(problem.id));
     results.set(problem.id, result);
-    if (recordProblemResult(problem.id, result)) saveProblemResults();
+    if (recordProblemResult(problem.id, result, true)) saveProblemResults();
   }
   if (current) saveMockAttempt(current);
   else {
@@ -2808,14 +2974,23 @@ async function submitPadAnswer() {
         return;
       }
     }
+    if (attempt) {
+      if (!tutorLive) throw new Error('请将服务端更新至 1.5 后提交模考手稿。');
+      await examTransition;
+      const { receipt } = await requestGrading({ id: problem.id, photo, attemptId: attempt, action: 'exam-grade' });
+      if (padSubmissions.get(key) !== submission) return;
+      if (typeof receipt !== 'string' || !receipt) throw new Error('未收到手稿回执，请重试。');
+      submission.pending = false;
+      updateMockHand(attempt, problem, { state: 'sealed', receipt });
+      if (mockRecords.get(attempt)?.finished) restoreExamGrades(attempt);
+      return;
+    }
     const grade = await requestGrading({ id: problem.id, photo });
     if (padSubmissions.get(key) !== submission) return;
     const normalized = normalizeGrade(problem.id, grade);
     if (!normalized) throw new Error('批改服务未返回可用的反馈，请重试。');
     submission.pending = false;
-    if (attempt) {
-      updateMockHand(attempt, problem, { state: 'ready', grade: normalized });
-    } else if (homeworkHand) {
+    if (homeworkHand) {
       if (homeworkRecord(problem.id).hand !== homeworkHand) return;
       const saved = await saveHomework(problem.id, { hand: { ...homeworkHand, grade } });
       submission.message = saved ? '手稿和 AI 评价已保存。' : '批改已返回，请在离开前导出作业。';
@@ -2916,6 +3091,8 @@ ui['upload-area'].addEventListener('drop', (event) => {
 });
 
 document.querySelector('.skip-link').addEventListener('click', (event) => { event.preventDefault(); ui.main.focus(); });
+initStudy();
+initTutor();
 renderBank();
 initQuestionFilters();
 initWorkbook();
@@ -2934,15 +3111,35 @@ window.addEventListener('storage', (event) => {
   }
   if (!activeRoute) { renderPaperGrid(); renderMockHistory(); }
 });
-if (location.protocol !== 'file:') {
-  fetch('/api/status').then((response) => response.ok ? response.json() : null).then((status) => {
+async function connectService() {
+  if (location.protocol === 'file:' || tutorLive || ui['retry-service'].disabled) return;
+  const button = ui['retry-service'];
+  button.disabled = true;
+  button.textContent = '正在连接…';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch('/api/status', {cache: 'no-store', signal: controller.signal});
+    const status = response.ok ? await response.json() : null;
     if (status?.live === true) {
       liveGrading = true;
+      tutorLive = status.tutor === true;
+      if (activeRoute?.isMock) syncExam(quizState);
+      renderTutor();
       ui['upload-note'].textContent = '使用百炼手稿批改';
       const textButton = document.getElementById('grade-text');
       if (textButton) textButton.hidden = false;
       initPhotoActions();
       if (activeProblem) refreshPadSubmission();
     }
-  }).catch(() => { /* The static demo can run without a local API server. */ });
+  } catch {
+    // Offline practice is available even when the status endpoint cannot be reached.
+  } finally {
+    clearTimeout(timer);
+    button.disabled = false;
+    button.textContent = '重新连接';
+  }
 }
+ui['retry-service'].hidden = location.protocol === 'file:';
+ui['retry-service'].onclick = connectService;
+connectService();

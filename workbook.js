@@ -277,11 +277,7 @@ function renderFollowupThread() {
   host.replaceChildren();
   const thread = followupContext?.thread;
   if (!thread) return;
-  for (const turn of thread.turns) {
-    const entry = addText(host, 'div', '', 'followup-turn ' + turn.role);
-    addText(entry, 'strong', turn.role === 'user' ? '你' : 'AI');
-    addRich(entry, 'div', turn.content);
-  }
+  for (const turn of thread.turns) conversationEntry(host, turn);
   host.scrollTop = host.scrollHeight;
   ui['followup-submit'].disabled = thread.pending;
   const status = ui['followup-status'];
@@ -316,4 +312,48 @@ function initFollowup() {
       if (followupContext?.token === token) renderFollowupThread();
     }
   });
+}
+
+// Optional migration across origins. Never overwrite an existing assignment.
+async function restoreWorkbookBackup(records) {
+  if (records == null) return 0;
+  if (!workbookReady || !Array.isArray(records) || records.length > workbookProblems.size) throw new Error('无法读取作业备份。');
+  const pending = new Map();
+  const text = (v, max = 2400) => typeof v === 'string' ? v.slice(0, max) : '';
+  for (const row of records) {
+    if (!workbookProblems.has(row?.id) || workbookRecords.has(row.id)) continue;
+    const id = row.id;
+    const strokes = (row.strokes ?? []).map(({ color, paths }) => {
+      if (!/^#[0-9a-f]{6}$/i.test(color) || !paths.length) throw new Error('笔迹格式错误。');
+      return padInk.stroke(color, paths.map(path => {
+        if (!path.length) throw new Error('缺少笔迹。');
+        return path.map(({ x, y, r }) => {
+          if (![x,y,r].every(Number.isFinite) || Math.abs(x)>10000 || Math.abs(y)>10000 || r<0 || r>100) throw new Error('笔迹范围异常。');
+          return { x,y,r };
+        });
+      }));
+    });
+    const item = { id, strokes, text: text(row.text), inkRevision: text(row.inkRevision,100) };
+    if (helpOrder.includes(row.help)) item.help = row.help;
+    const hand = row.hand;
+    if (hand) {
+      if (!['photo','pad'].includes(hand.source) || typeof hand.photo !== 'string' ||
+          !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(hand.photo)) throw new Error('手稿图片无效。');
+      item.hand = { photo: hand.photo, source: hand.source, revision: text(hand.revision,100), grade: normalizeGrade(id,hand.grade) };
+      if (item.hand.grade?.askToken && row.chat?.token === item.hand.grade.askToken && Array.isArray(row.chat.turns)) {
+        item.chat = { token: row.chat.token, turns: row.chat.turns.slice(-24).map(turn => ({
+          role: turn.role === 'user' ? 'user' : 'assistant', content: text(turn.content,1600)
+        })) };
+      }
+    }
+    if (row.textFeedback?.grade) item.textFeedback = { text: text(row.textFeedback.text), grade: normalizeGrade(id,row.textFeedback.grade) };
+    pending.set(id,item);
+  }
+  if (pending.size) {
+    const db = await openWorkbookStore();
+    await workbookTransaction(db, 'readwrite', store => { for (const item of pending.values()) store.add(item); });
+    for (const [id,item] of pending) workbookRecords.set(id,item);
+    updateWorkbookProgress();
+  }
+  return pending.size;
 }
